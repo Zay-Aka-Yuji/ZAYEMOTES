@@ -1,0 +1,1293 @@
+-- Zay's Emote Pack - Full Working Version
+-- Fixed for maximum executor compatibility
+
+print("Loading Zay's Emote Pack...")
+
+-- Wait for game to load
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+wait(0.5)
+
+--[[ SERVICES ]]--
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local AvatarEditorService = game:GetService("AvatarEditorService")
+local HttpService = game:GetService("HttpService")
+
+-- CoreGui with fallbacks
+local CoreGui = gethui and gethui() or game:GetService("CoreGui")
+
+-- Clean up existing instances
+pcall(function()
+    if CoreGui:FindFirstChild("ZaysEmotePack") then
+        CoreGui:FindFirstChild("ZaysEmotePack"):Destroy()
+    end
+    if CoreGui:FindFirstChild("ZaysEmotePackToggle") then
+        CoreGui:FindFirstChild("ZaysEmotePackToggle"):Destroy()
+    end
+end)
+
+wait(0.2)
+
+--[[ PLAYER DATA ]]--
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoid = character:WaitForChild("Humanoid", 10)
+local lastPosition = character.PrimaryPart and character.PrimaryPart.Position or Vector3.new()
+
+player.CharacterAdded:Connect(function(newCharacter)
+    character = newCharacter
+    humanoid = newCharacter:WaitForChild("Humanoid", 10)
+    lastPosition = character.PrimaryPart and character.PrimaryPart.Position or Vector3.new()
+end)
+
+--[[ SCREEN UTILITIES ]]--
+local Screen = workspace.CurrentCamera.ViewportSize
+
+local function scale(axis, value)
+    local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+    local baseWidth, baseHeight = 1920, 1080
+    local scaleFactor = isMobile and 2 or 1.5
+
+    if axis == "X" then
+        return value * (Screen.X / baseWidth) * scaleFactor
+    elseif axis == "Y" then
+        return value * (Screen.Y / baseHeight) * scaleFactor
+    end
+end
+
+--[[ THEME ]]--
+local Theme = {
+    Background = Color3.fromRGB(18, 18, 24),
+    Surface = Color3.fromRGB(25, 25, 32),
+    SurfaceLight = Color3.fromRGB(35, 35, 45),
+    Border = Color3.fromRGB(45, 45, 58),
+    
+    Primary = Color3.fromRGB(138, 99, 255),
+    PrimaryHover = Color3.fromRGB(158, 119, 255),
+    
+    Success = Color3.fromRGB(52, 211, 153),
+    Danger = Color3.fromRGB(248, 113, 113),
+    Warning = Color3.fromRGB(251, 191, 36),
+    Info = Color3.fromRGB(96, 165, 250),
+    
+    Text = Color3.fromRGB(245, 245, 250),
+    TextSecondary = Color3.fromRGB(160, 160, 180),
+    TextMuted = Color3.fromRGB(115, 115, 140),
+}
+
+--[[ ANIMATION SETTINGS ]]--
+local Settings = {
+    ["Stop On Move"] = false,  -- Changed to false so emotes actually play
+    ["Looped"] = true,
+    ["Speed"] = 1,
+    ["Weight"] = 1,
+    ["Fade In"] = 0.15,
+    ["Fade Out"] = 0.15,
+    ["Time Position"] = 0,
+    ["Allow Noclip"] = true,
+    ["Stop Others"] = true,
+    
+    _sliders = {},
+    _toggles = {}
+}
+
+--[[ SAVED EMOTES ]]--
+local savedEmotes = {}
+local SAVE_FILE = "ZaysEmotePack_Saved.json"
+
+local function loadSavedEmotes()
+    pcall(function()
+        if readfile and isfile and isfile(SAVE_FILE) then
+            local data = HttpService:JSONDecode(readfile(SAVE_FILE))
+            if type(data) == "table" then
+                savedEmotes = data
+            end
+        end
+    end)
+    
+    for _, v in ipairs(savedEmotes) do
+        if not v.AnimationId then
+            if v.AssetId then
+                v.AnimationId = "rbxassetid://" .. tostring(v.AssetId)
+            else
+                v.AnimationId = "rbxassetid://" .. tostring(v.Id)
+            end
+        end
+        if v.Favorite == nil then
+            v.Favorite = false
+        end
+    end
+end
+
+local function saveEmotesToData()
+    pcall(function()
+        if writefile then
+            writefile(SAVE_FILE, HttpService:JSONEncode(savedEmotes))
+        end
+    end)
+end
+
+loadSavedEmotes()
+
+--[[ ANIMATION CONTROLLER ]]--
+local CurrentTrack = nil
+
+local function GetRealAnimationId(assetId)
+    local success, result = pcall(function()
+        return game:GetObjects("rbxassetid://" .. tostring(assetId))[1]
+    end)
+    
+    if success and result and result:IsA("Animation") then
+        local animId = result.AnimationId
+        if animId and animId ~= "" then
+            local id = tonumber(animId:match("%d+"))
+            return id
+        end
+    end
+    
+    return tonumber(assetId)
+end
+
+local function LoadTrack(id)
+    -- Stop current track
+    if CurrentTrack then 
+        pcall(function()
+            CurrentTrack:Stop(Settings["Fade Out"])
+        end)
+        CurrentTrack = nil
+    end
+    
+    -- Get real animation ID
+    local realId = GetRealAnimationId(id)
+    if not realId then
+        warn("Failed to get animation ID for:", id)
+        return
+    end
+    
+    print("Loading animation:", realId)
+    
+    -- Create animation instance
+    local newAnim = Instance.new("Animation")
+    newAnim.AnimationId = "rbxassetid://" .. tostring(realId)
+    
+    -- Load animation
+    local success, newTrack = pcall(function()
+        return humanoid:LoadAnimation(newAnim)
+    end)
+    
+    if not success or not newTrack then
+        warn("Failed to load animation track")
+        newAnim:Destroy()
+        return
+    end
+    
+    -- Set priority
+    newTrack.Priority = Enum.AnimationPriority.Action4
+    
+    -- Stop other animations if enabled
+    if Settings["Stop Others"] then
+        pcall(function()
+            for _, track in pairs(humanoid:GetPlayingAnimationTracks()) do
+                if track ~= newTrack and track.Priority ~= Enum.AnimationPriority.Core then
+                    track:Stop(0.1)
+                end
+            end
+        end)
+    end
+    
+    -- Play animation
+    local weight = Settings["Weight"]
+    if weight == 0 then weight = 0.001 end
+    
+    pcall(function()
+        newTrack:Play(Settings["Fade In"], weight, Settings["Speed"])
+        newTrack.Looped = Settings["Looped"]
+        
+        -- Set time position after a brief delay
+        if Settings["Time Position"] > 0 then
+            task.wait(0.05)
+            if newTrack.Length and newTrack.Length > 0 then
+                newTrack.TimePosition = math.clamp(Settings["Time Position"], 0, 1) * newTrack.Length
+            end
+        end
+        
+        CurrentTrack = newTrack
+        print("Animation playing:", realId)
+    end)
+    
+    -- Clean up animation instance
+    newAnim:Destroy()
+end
+
+-- Movement detection
+RunService.RenderStepped:Connect(function()
+    pcall(function()
+        if Settings["Looped"] and CurrentTrack and CurrentTrack.IsPlaying then
+            CurrentTrack.Looped = Settings["Looped"]
+        end
+
+        if character:FindFirstChild("HumanoidRootPart") then
+            local root = character.HumanoidRootPart
+            if Settings["Stop On Move"] and CurrentTrack and CurrentTrack.IsPlaying then
+                local moved = (root.Position - lastPosition).Magnitude > 0.1
+                local jumped = humanoid and humanoid:GetState() == Enum.HumanoidStateType.Jumping
+                if moved or jumped then
+                    CurrentTrack:Stop(Settings["Fade Out"])
+                    CurrentTrack = nil
+                end
+            end
+            lastPosition = root.Position
+        end
+    end)
+end)
+
+--[[ NOCLIP SYSTEM ]]--
+local originalCollisionStates = {}
+local lastNoclipState = Settings["Allow Noclip"]
+
+local function saveCollisionStates()
+    pcall(function()
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") and part ~= character.PrimaryPart then
+                originalCollisionStates[part] = part.CanCollide
+            end
+        end
+    end)
+end
+
+local function disableCollisions()
+    if not Settings["Allow Noclip"] then return end
+    pcall(function()
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") and part ~= character.PrimaryPart then
+                part.CanCollide = false
+            end
+        end
+    end)
+end
+
+local function restoreCollisions()
+    pcall(function()
+        for part, canCollide in pairs(originalCollisionStates) do
+            if part and part.Parent then
+                part.CanCollide = canCollide
+            end
+        end
+        originalCollisionStates = {}
+    end)
+end
+
+saveCollisionStates()
+
+local noclipConnection
+noclipConnection = RunService.Stepped:Connect(function()
+    pcall(function()
+        if character and character.Parent then
+            local currentNoclip = Settings["Allow Noclip"]
+            if lastNoclipState ~= currentNoclip then
+                if currentNoclip then
+                    saveCollisionStates()
+                    disableCollisions()
+                else
+                    restoreCollisions()
+                end
+                lastNoclipState = currentNoclip
+            elseif currentNoclip then
+                disableCollisions()
+            end
+        else
+            restoreCollisions()
+            if noclipConnection then
+                noclipConnection:Disconnect()
+            end
+        end
+    end)
+end)
+
+player.CharacterAdded:Connect(function(newCharacter)
+    restoreCollisions()
+    character = newCharacter
+    humanoid = newCharacter:WaitForChild("Humanoid", 10)
+    saveCollisionStates()
+    lastNoclipState = Settings["Allow Noclip"]
+end)
+
+--[[ UI CREATION UTILITIES ]]--
+local function createCorner(parent, radius)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, radius)
+    corner.Parent = parent
+    return corner
+end
+
+local function createStroke(parent, color, thickness)
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = color or Theme.Border
+    stroke.Thickness = thickness or 1
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = parent
+    return stroke
+end
+
+local function tweenHover(button, hoverColor, normalColor)
+    button.MouseEnter:Connect(function()
+        TweenService:Create(button, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+            BackgroundColor3 = hoverColor
+        }):Play()
+    end)
+    
+    button.MouseLeave:Connect(function()
+        TweenService:Create(button, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+            BackgroundColor3 = normalColor
+        }):Play()
+    end)
+end
+
+--[[ MAIN GUI ]]--
+local gui = Instance.new("ScreenGui")
+gui.Name = "ZaysEmotePack"
+gui.Parent = CoreGui
+gui.Enabled = false
+gui.DisplayOrder = 999
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+if syn and syn.protect_gui then
+    pcall(function() syn.protect_gui(gui) end)
+end
+
+-- Main Container
+local mainContainer = Instance.new("Frame")
+mainContainer.Name = "MainContainer"
+mainContainer.Size = UDim2.new(0, scale("X", 650), 0, scale("Y", 480))
+mainContainer.Position = UDim2.new(0.5, -scale("X", 325), 0.5, -scale("Y", 240))
+mainContainer.BackgroundColor3 = Theme.Background
+mainContainer.Active = true
+mainContainer.Draggable = true
+mainContainer.Parent = gui
+createCorner(mainContainer, 16)
+createStroke(mainContainer, Theme.Border, 1)
+
+-- Header
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, 0, 0, scale("Y", 60))
+header.BackgroundColor3 = Theme.Surface
+header.Parent = mainContainer
+createCorner(header, 16)
+
+-- Title
+local titleContainer = Instance.new("Frame")
+titleContainer.Size = UDim2.new(0, scale("X", 300), 1, 0)
+titleContainer.Position = UDim2.new(0, scale("X", 20), 0, 0)
+titleContainer.BackgroundTransparency = 1
+titleContainer.Parent = header
+
+local icon = Instance.new("TextLabel")
+icon.Size = UDim2.new(0, scale("X", 40), 0, scale("Y", 40))
+icon.Position = UDim2.new(0, 0, 0.5, -scale("Y", 20))
+icon.BackgroundTransparency = 1
+icon.Text = "✨"
+icon.TextColor3 = Theme.Primary
+icon.Font = Enum.Font.GothamBold
+icon.TextSize = scale("Y", 30)
+icon.Parent = titleContainer
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -scale("X", 50), 1, 0)
+title.Position = UDim2.new(0, scale("X", 50), 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "Zay's Emote Pack"
+title.TextColor3 = Theme.Text
+title.Font = Enum.Font.GothamBold
+title.TextSize = scale("Y", 24)
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = titleContainer
+
+-- Close button
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, scale("X", 40), 0, scale("Y", 40))
+closeBtn.Position = UDim2.new(1, -scale("X", 50), 0.5, -scale("Y", 20))
+closeBtn.BackgroundColor3 = Theme.Danger
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Theme.Text
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = scale("Y", 18)
+closeBtn.AutoButtonColor = false
+closeBtn.Parent = header
+createCorner(closeBtn, 10)
+
+closeBtn.MouseButton1Click:Connect(function()
+    TweenService:Create(mainContainer, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Size = UDim2.new(0, 0, 0, 0),
+        Position = UDim2.new(0.5, 0, 0.5, 0)
+    }):Play()
+    
+    task.wait(0.2)
+    gui.Enabled = false
+end)
+
+-- Tab container
+local tabContainer = Instance.new("Frame")
+tabContainer.Name = "TabContainer"
+tabContainer.Size = UDim2.new(1, -scale("X", 40), 0, scale("Y", 45))
+tabContainer.Position = UDim2.new(0, scale("X", 20), 0, scale("Y", 70))
+tabContainer.BackgroundTransparency = 1
+tabContainer.Parent = mainContainer
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+tabLayout.Padding = UDim.new(0, scale("X", 10))
+tabLayout.Parent = tabContainer
+
+local function createTab(name, icon, order)
+    local tab = Instance.new("TextButton")
+    tab.Name = name .. "Tab"
+    tab.Size = UDim2.new(0, scale("X", 150), 1, 0)
+    tab.BackgroundColor3 = Theme.SurfaceLight
+    tab.Text = ""
+    tab.AutoButtonColor = false
+    tab.LayoutOrder = order
+    tab.Parent = tabContainer
+    createCorner(tab, 10)
+    
+    local tabIcon = Instance.new("TextLabel")
+    tabIcon.Size = UDim2.new(0, scale("X", 24), 0, scale("Y", 24))
+    tabIcon.Position = UDim2.new(0, scale("X", 15), 0.5, -scale("Y", 12))
+    tabIcon.BackgroundTransparency = 1
+    tabIcon.Text = icon
+    tabIcon.TextColor3 = Theme.TextSecondary
+    tabIcon.Font = Enum.Font.GothamBold
+    tabIcon.TextSize = scale("Y", 18)
+    tabIcon.Parent = tab
+    
+    local tabLabel = Instance.new("TextLabel")
+    tabLabel.Size = UDim2.new(1, -scale("X", 50), 1, 0)
+    tabLabel.Position = UDim2.new(0, scale("X", 45), 0, 0)
+    tabLabel.BackgroundTransparency = 1
+    tabLabel.Text = name
+    tabLabel.TextColor3 = Theme.TextSecondary
+    tabLabel.Font = Enum.Font.GothamSemibold
+    tabLabel.TextSize = scale("Y", 16)
+    tabLabel.TextXAlignment = Enum.TextXAlignment.Left
+    tabLabel.Parent = tab
+    
+    return tab, tabIcon, tabLabel
+end
+
+local catalogTab, catalogIcon, catalogLabel = createTab("Catalog", "🔍", 1)
+local savedTab, savedIcon, savedLabel = createTab("Saved", "⭐", 2)
+local settingsTab, settingsIcon, settingsLabel = createTab("Settings", "⚙️", 3)
+
+-- Content area
+local contentArea = Instance.new("Frame")
+contentArea.Name = "ContentArea"
+contentArea.Size = UDim2.new(1, -scale("X", 40), 1, -scale("Y", 140))
+contentArea.Position = UDim2.new(0, scale("X", 20), 0, scale("Y", 125))
+contentArea.BackgroundTransparency = 1
+contentArea.Parent = mainContainer
+
+--[[ CATALOG FRAME ]]--
+local catalogFrame = Instance.new("Frame")
+catalogFrame.Name = "CatalogFrame"
+catalogFrame.Size = UDim2.new(1, 0, 1, 0)
+catalogFrame.BackgroundTransparency = 1
+catalogFrame.Visible = true
+catalogFrame.Parent = contentArea
+
+local searchContainer = Instance.new("Frame")
+searchContainer.Size = UDim2.new(1, 0, 0, scale("Y", 45))
+searchContainer.BackgroundColor3 = Theme.Surface
+searchContainer.Parent = catalogFrame
+createCorner(searchContainer, 12)
+createStroke(searchContainer, Theme.Border, 1)
+
+local searchIcon = Instance.new("TextLabel")
+searchIcon.Size = UDim2.new(0, scale("X", 24), 1, 0)
+searchIcon.Position = UDim2.new(0, scale("X", 15), 0, 0)
+searchIcon.BackgroundTransparency = 1
+searchIcon.Text = "🔎"
+searchIcon.TextSize = scale("Y", 18)
+searchIcon.Parent = searchContainer
+
+local searchBox = Instance.new("TextBox")
+searchBox.Size = UDim2.new(1, -scale("X", 180), 1, 0)
+searchBox.Position = UDim2.new(0, scale("X", 50), 0, 0)
+searchBox.BackgroundTransparency = 1
+searchBox.PlaceholderText = "Search emotes..."
+searchBox.PlaceholderColor3 = Theme.TextMuted
+searchBox.Text = ""
+searchBox.TextColor3 = Theme.Text
+searchBox.Font = Enum.Font.Gotham
+searchBox.TextSize = scale("Y", 16)
+searchBox.TextXAlignment = Enum.TextXAlignment.Left
+searchBox.ClearTextOnFocus = false
+searchBox.Parent = searchContainer
+
+local refreshBtn = Instance.new("TextButton")
+refreshBtn.Size = UDim2.new(0, scale("X", 100), 0, scale("Y", 35))
+refreshBtn.Position = UDim2.new(1, -scale("X", 110), 0.5, -scale("Y", 17.5))
+refreshBtn.BackgroundColor3 = Theme.Primary
+refreshBtn.Text = "Refresh"
+refreshBtn.TextColor3 = Theme.Text
+refreshBtn.Font = Enum.Font.GothamBold
+refreshBtn.TextSize = scale("Y", 14)
+refreshBtn.AutoButtonColor = false
+refreshBtn.Parent = searchContainer
+createCorner(refreshBtn, 8)
+tweenHover(refreshBtn, Theme.PrimaryHover, Theme.Primary)
+
+local catalogScroll = Instance.new("ScrollingFrame")
+catalogScroll.Size = UDim2.new(1, 0, 1, -scale("Y", 95))
+catalogScroll.Position = UDim2.new(0, 0, 0, scale("Y", 55))
+catalogScroll.BackgroundTransparency = 1
+catalogScroll.BorderSizePixel = 0
+catalogScroll.ScrollBarThickness = 4
+catalogScroll.ScrollBarImageColor3 = Theme.Primary
+catalogScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+catalogScroll.Parent = catalogFrame
+
+local catalogLayout = Instance.new("UIGridLayout")
+catalogLayout.CellSize = UDim2.new(0, scale("X", 140), 0, scale("Y", 200))
+catalogLayout.CellPadding = UDim2.new(0, scale("X", 12), 0, scale("Y", 12))
+catalogLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+catalogLayout.SortOrder = Enum.SortOrder.LayoutOrder
+catalogLayout.Parent = catalogScroll
+
+catalogLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    catalogScroll.CanvasSize = UDim2.new(0, 0, 0, catalogLayout.AbsoluteContentSize.Y + 12)
+end)
+
+local catalogEmpty = Instance.new("TextLabel")
+catalogEmpty.Size = UDim2.new(1, 0, 0, scale("Y", 60))
+catalogEmpty.Position = UDim2.new(0, 0, 0.5, -scale("Y", 30))
+catalogEmpty.BackgroundTransparency = 1
+catalogEmpty.Text = "Click Refresh to load emotes"
+catalogEmpty.TextColor3 = Theme.TextMuted
+catalogEmpty.Font = Enum.Font.GothamSemibold
+catalogEmpty.TextSize = scale("Y", 18)
+catalogEmpty.Visible = true
+catalogEmpty.Parent = catalogScroll
+
+--[[ SAVED FRAME ]]--
+local savedFrame = Instance.new("Frame")
+savedFrame.Name = "SavedFrame"
+savedFrame.Size = UDim2.new(1, 0, 1, 0)
+savedFrame.BackgroundTransparency = 1
+savedFrame.Visible = false
+savedFrame.Parent = contentArea
+
+local savedSearchContainer = Instance.new("Frame")
+savedSearchContainer.Size = UDim2.new(1, 0, 0, scale("Y", 45))
+savedSearchContainer.BackgroundColor3 = Theme.Surface
+savedSearchContainer.Parent = savedFrame
+createCorner(savedSearchContainer, 12)
+createStroke(savedSearchContainer, Theme.Border, 1)
+
+local savedSearchIcon = Instance.new("TextLabel")
+savedSearchIcon.Size = UDim2.new(0, scale("X", 24), 1, 0)
+savedSearchIcon.Position = UDim2.new(0, scale("X", 15), 0, 0)
+savedSearchIcon.BackgroundTransparency = 1
+savedSearchIcon.Text = "🔎"
+savedSearchIcon.TextSize = scale("Y", 18)
+savedSearchIcon.Parent = savedSearchContainer
+
+local savedSearch = Instance.new("TextBox")
+savedSearch.Size = UDim2.new(1, -scale("X", 50), 1, 0)
+savedSearch.Position = UDim2.new(0, scale("X", 50), 0, 0)
+savedSearch.BackgroundTransparency = 1
+savedSearch.PlaceholderText = "Search saved emotes..."
+savedSearch.PlaceholderColor3 = Theme.TextMuted
+savedSearch.Text = ""
+savedSearch.TextColor3 = Theme.Text
+savedSearch.Font = Enum.Font.Gotham
+savedSearch.TextSize = scale("Y", 16)
+savedSearch.TextXAlignment = Enum.TextXAlignment.Left
+savedSearch.ClearTextOnFocus = false
+savedSearch.Parent = savedSearchContainer
+
+local savedScroll = Instance.new("ScrollingFrame")
+savedScroll.Size = UDim2.new(1, 0, 1, -scale("Y", 55))
+savedScroll.Position = UDim2.new(0, 0, 0, scale("Y", 55))
+savedScroll.BackgroundTransparency = 1
+savedScroll.BorderSizePixel = 0
+savedScroll.ScrollBarThickness = 4
+savedScroll.ScrollBarImageColor3 = Theme.Primary
+savedScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+savedScroll.Parent = savedFrame
+
+local savedLayout = Instance.new("UIGridLayout")
+savedLayout.CellSize = UDim2.new(0, scale("X", 140), 0, scale("Y", 220))
+savedLayout.CellPadding = UDim2.new(0, scale("X", 12), 0, scale("Y", 12))
+savedLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+savedLayout.SortOrder = Enum.SortOrder.LayoutOrder
+savedLayout.Parent = savedScroll
+
+savedLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    savedScroll.CanvasSize = UDim2.new(0, 0, 0, savedLayout.AbsoluteContentSize.Y + 12)
+end)
+
+local savedEmpty = Instance.new("TextLabel")
+savedEmpty.Size = UDim2.new(1, 0, 0, scale("Y", 60))
+savedEmpty.Position = UDim2.new(0, 0, 0.5, -scale("Y", 30))
+savedEmpty.BackgroundTransparency = 1
+savedEmpty.Text = "No saved emotes yet\nSave some from the catalog!"
+savedEmpty.TextColor3 = Theme.TextMuted
+savedEmpty.Font = Enum.Font.GothamSemibold
+savedEmpty.TextSize = scale("Y", 16)
+savedEmpty.Visible = false
+savedEmpty.Parent = savedScroll
+
+--[[ SETTINGS FRAME ]]--
+local settingsFrame = Instance.new("Frame")
+settingsFrame.Name = "SettingsFrame"
+settingsFrame.Size = UDim2.new(1, 0, 1, 0)
+settingsFrame.BackgroundTransparency = 1
+settingsFrame.Visible = false
+settingsFrame.Parent = contentArea
+
+local settingsScroll = Instance.new("ScrollingFrame")
+settingsScroll.Size = UDim2.new(1, 0, 1, 0)
+settingsScroll.BackgroundTransparency = 1
+settingsScroll.BorderSizePixel = 0
+settingsScroll.ScrollBarThickness = 4
+settingsScroll.ScrollBarImageColor3 = Theme.Primary
+settingsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+settingsScroll.Parent = settingsFrame
+
+local settingsLayout = Instance.new("UIListLayout")
+settingsLayout.Padding = UDim.new(0, scale("Y", 10))
+settingsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+settingsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+settingsLayout.Parent = settingsScroll
+
+settingsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    settingsScroll.CanvasSize = UDim2.new(0, 0, 0, settingsLayout.AbsoluteContentSize.Y + 20)
+end)
+
+--[[ SETTINGS WIDGETS ]]--
+local function createToggle(name, order)
+    local container = Instance.new("Frame")
+    container.Name = name
+    container.Size = UDim2.new(1, 0, 0, scale("Y", 50))
+    container.BackgroundColor3 = Theme.Surface
+    container.LayoutOrder = order
+    container.Parent = settingsScroll
+    createCorner(container, 12)
+    createStroke(container, Theme.Border, 1)
+    
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -scale("X", 100), 1, 0)
+    label.Position = UDim2.new(0, scale("X", 20), 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = name
+    label.TextColor3 = Theme.Text
+    label.Font = Enum.Font.GothamSemibold
+    label.TextSize = scale("Y", 15)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = container
+    
+    local toggleBg = Instance.new("Frame")
+    toggleBg.Size = UDim2.new(0, scale("X", 60), 0, scale("Y", 30))
+    toggleBg.Position = UDim2.new(1, -scale("X", 75), 0.5, -scale("Y", 15))
+    toggleBg.BackgroundColor3 = Settings[name] and Theme.Success or Theme.Border
+    toggleBg.Parent = container
+    createCorner(toggleBg, 15)
+    
+    local toggleThumb = Instance.new("Frame")
+    toggleThumb.Size = UDim2.new(0, scale("X", 26), 0, scale("Y", 26))
+    toggleThumb.Position = Settings[name] and UDim2.new(1, -scale("X", 28), 0.5, -scale("Y", 13)) or UDim2.new(0, scale("X", 2), 0.5, -scale("Y", 13))
+    toggleThumb.BackgroundColor3 = Theme.Text
+    toggleThumb.Parent = toggleBg
+    createCorner(toggleThumb, 13)
+    
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Size = UDim2.new(1, 0, 1, 0)
+    toggleBtn.BackgroundTransparency = 1
+    toggleBtn.Text = ""
+    toggleBtn.Parent = toggleBg
+    
+    local function updateToggle(state)
+        Settings[name] = state
+        TweenService:Create(toggleBg, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+            BackgroundColor3 = state and Theme.Success or Theme.Border
+        }):Play()
+        TweenService:Create(toggleThumb, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+            Position = state and UDim2.new(1, -scale("X", 28), 0.5, -scale("Y", 13)) or UDim2.new(0, scale("X", 2), 0.5, -scale("Y", 13))
+        }):Play()
+    end
+    
+    toggleBtn.MouseButton1Click:Connect(function()
+        updateToggle(not Settings[name])
+    end)
+    
+    Settings._toggles[name] = updateToggle
+    return container
+end
+
+local function createSlider(name, min, max, order)
+    local container = Instance.new("Frame")
+    container.Name = name
+    container.Size = UDim2.new(1, 0, 0, scale("Y", 75))
+    container.BackgroundColor3 = Theme.Surface
+    container.LayoutOrder = order
+    container.Parent = settingsScroll
+    createCorner(container, 12)
+    createStroke(container, Theme.Border, 1)
+    
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.6, 0, 0, scale("Y", 25))
+    label.Position = UDim2.new(0, scale("X", 20), 0, scale("Y", 10))
+    label.BackgroundTransparency = 1
+    label.Text = string.format("%s: %.2f", name, Settings[name])
+    label.TextColor3 = Theme.Text
+    label.Font = Enum.Font.GothamSemibold
+    label.TextSize = scale("Y", 15)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = container
+    
+    local valueBox = Instance.new("TextBox")
+    valueBox.Size = UDim2.new(0, scale("X", 80), 0, scale("Y", 30))
+    valueBox.Position = UDim2.new(1, -scale("X", 95), 0, scale("Y", 8))
+    valueBox.BackgroundColor3 = Theme.SurfaceLight
+    valueBox.Text = tostring(Settings[name])
+    valueBox.TextColor3 = Theme.Text
+    valueBox.Font = Enum.Font.GothamMedium
+    valueBox.TextSize = scale("Y", 14)
+    valueBox.ClearTextOnFocus = false
+    valueBox.Parent = container
+    createCorner(valueBox, 8)
+    
+    local sliderBg = Instance.new("Frame")
+    sliderBg.Size = UDim2.new(1, -scale("X", 40), 0, scale("Y", 6))
+    sliderBg.Position = UDim2.new(0, scale("X", 20), 1, -scale("Y", 20))
+    sliderBg.BackgroundColor3 = Theme.Border
+    sliderBg.Parent = container
+    createCorner(sliderBg, 3)
+    
+    local sliderFill = Instance.new("Frame")
+    sliderFill.Size = UDim2.new(0, 0, 1, 0)
+    sliderFill.BackgroundColor3 = Theme.Primary
+    sliderFill.Parent = sliderBg
+    createCorner(sliderFill, 3)
+    
+    local sliderThumb = Instance.new("Frame")
+    sliderThumb.Size = UDim2.new(0, scale("X", 18), 0, scale("Y", 18))
+    sliderThumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    sliderThumb.Position = UDim2.new(0, 0, 0.5, 0)
+    sliderThumb.BackgroundColor3 = Theme.Text
+    sliderThumb.Parent = sliderBg
+    createCorner(sliderThumb, 9)
+    
+    local function updateSlider(value)
+        value = math.clamp(value, min, max)
+        Settings[name] = value
+        label.Text = string.format("%s: %.2f", name, value)
+        valueBox.Text = string.format("%.2f", value)
+        
+        local ratio = (value - min) / (max - min)
+        TweenService:Create(sliderFill, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {
+            Size = UDim2.new(ratio, 0, 1, 0)
+        }):Play()
+        TweenService:Create(sliderThumb, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {
+            Position = UDim2.new(ratio, 0, 0.5, 0)
+        }):Play()
+        
+        pcall(function()
+            if CurrentTrack and CurrentTrack.IsPlaying then
+                if name == "Speed" then
+                    CurrentTrack:AdjustSpeed(value)
+                elseif name == "Weight" then
+                    local w = value == 0 and 0.001 or value
+                    CurrentTrack:AdjustWeight(w)
+                elseif name == "Time Position" and CurrentTrack.Length > 0 then
+                    CurrentTrack.TimePosition = value * CurrentTrack.Length
+                end
+            end
+        end)
+    end
+    
+    local dragging = false
+    local function updateFromInput(input)
+        local relX = math.clamp((input.Position.X - sliderBg.AbsolutePosition.X) / sliderBg.AbsoluteSize.X, 0, 1)
+        local value = min + (max - min) * relX
+        updateSlider(math.floor(value * 100) / 100)
+    end
+    
+    sliderBg.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateFromInput(input)
+        end
+    end)
+    
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            updateFromInput(input)
+        end
+    end)
+    
+    UserInputService.InputEnded:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+        end
+    end)
+    
+    valueBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            local num = tonumber(valueBox.Text)
+            if num then
+                updateSlider(num)
+            else
+                valueBox.Text = string.format("%.2f", Settings[name])
+            end
+        end
+    end)
+    
+    Settings._sliders[name] = updateSlider
+    updateSlider(Settings[name])
+    return container
+end
+
+-- Create settings
+createToggle("Stop On Move", 1)
+createToggle("Looped", 2)
+createToggle("Stop Others", 3)
+createToggle("Allow Noclip", 4)
+createSlider("Speed", 0, 5, 5)
+createSlider("Weight", 0, 1, 6)
+createSlider("Fade In", 0, 2, 7)
+createSlider("Fade Out", 0, 2, 8)
+createSlider("Time Position", 0, 1, 9)
+
+--[[ CARD CREATION ]]--
+local function createCatalogCard(item)
+    local card = Instance.new("Frame")
+    card.BackgroundColor3 = Theme.Surface
+    createCorner(card, 12)
+    createStroke(card, Theme.Border, 1)
+    
+    local thumbnail = Instance.new("ImageLabel")
+    thumbnail.Size = UDim2.new(1, -scale("X", 10), 0, scale("Y", 100))
+    thumbnail.Position = UDim2.new(0, scale("X", 5), 0, scale("Y", 5))
+    thumbnail.BackgroundColor3 = Theme.SurfaceLight
+    thumbnail.ScaleType = Enum.ScaleType.Crop
+    thumbnail.Parent = card
+    createCorner(thumbnail, 10)
+    
+    pcall(function()
+        thumbnail.Image = "rbxthumb://type=Asset&id=" .. tonumber(item.AssetId or item.Id) .. "&w=150&h=150"
+    end)
+    
+    local itemName = Instance.new("TextLabel")
+    itemName.Size = UDim2.new(1, -scale("X", 10), 0, scale("Y", 35))
+    itemName.Position = UDim2.new(0, scale("X", 5), 0, scale("Y", 110))
+    itemName.BackgroundTransparency = 1
+    itemName.Text = item.Name or "Unknown"
+    itemName.TextColor3 = Theme.Text
+    itemName.Font = Enum.Font.GothamBold
+    itemName.TextSize = scale("Y", 13)
+    itemName.TextWrapped = true
+    itemName.TextTruncate = Enum.TextTruncate.AtEnd
+    itemName.Parent = card
+    
+    local playBtn = Instance.new("TextButton")
+    playBtn.Size = UDim2.new(0.48, 0, 0, scale("Y", 32))
+    playBtn.Position = UDim2.new(0, scale("X", 5), 1, -scale("Y", 37))
+    playBtn.BackgroundColor3 = Theme.Success
+    playBtn.Text = "▶ Play"
+    playBtn.TextColor3 = Theme.Text
+    playBtn.Font = Enum.Font.GothamBold
+    playBtn.TextSize = scale("Y", 13)
+    playBtn.AutoButtonColor = false
+    playBtn.Parent = card
+    createCorner(playBtn, 8)
+    tweenHover(playBtn, Color3.fromRGB(72, 231, 173), Theme.Success)
+    
+    playBtn.MouseButton1Click:Connect(function()
+        print("Play button clicked for ID:", item.AssetId or item.Id)
+        LoadTrack(item.AssetId or item.Id)
+    end)
+    
+    local saveBtn = Instance.new("TextButton")
+    saveBtn.Size = UDim2.new(0.48, 0, 0, scale("Y", 32))
+    saveBtn.Position = UDim2.new(0.52, 0, 1, -scale("Y", 37))
+    saveBtn.BackgroundColor3 = Theme.Info
+    saveBtn.Text = "⭐ Save"
+    saveBtn.TextColor3 = Theme.Text
+    saveBtn.Font = Enum.Font.GothamBold
+    saveBtn.TextSize = scale("Y", 13)
+    saveBtn.AutoButtonColor = false
+    saveBtn.Parent = card
+    createCorner(saveBtn, 8)
+    tweenHover(saveBtn, Color3.fromRGB(116, 185, 255), Theme.Info)
+    
+    saveBtn.MouseButton1Click:Connect(function()
+        local alreadySaved = false
+        for _, saved in ipairs(savedEmotes) do
+            if saved.Id == item.Id then
+                alreadySaved = true
+                break
+            end
+        end
+        
+        if not alreadySaved then
+            local realId = GetRealAnimationId(item.AssetId or item.Id)
+            table.insert(savedEmotes, {
+                Id = realId or (item.AssetId or item.Id),
+                AssetId = item.AssetId or item.Id,
+                Name = item.Name or "Unknown",
+                AnimationId = "rbxassetid://" .. tostring(realId or (item.AssetId or item.Id)),
+                Favorite = false
+            })
+            saveEmotesToData()
+            saveBtn.Text = "✓ Saved"
+            saveBtn.BackgroundColor3 = Theme.Success
+            task.wait(1)
+            saveBtn.Text = "⭐ Save"
+            saveBtn.BackgroundColor3 = Theme.Info
+        else
+            saveBtn.Text = "Already saved"
+            task.wait(1)
+            saveBtn.Text = "⭐ Save"
+        end
+    end)
+    
+    return card
+end
+
+local function createSavedCard(item)
+    local card = Instance.new("Frame")
+    card.BackgroundColor3 = Theme.Surface
+    createCorner(card, 12)
+    createStroke(card, Theme.Border, 1)
+    
+    local thumbnail = Instance.new("ImageLabel")
+    thumbnail.Size = UDim2.new(1, -scale("X", 10), 0, scale("Y", 100))
+    thumbnail.Position = UDim2.new(0, scale("X", 5), 0, scale("Y", 5))
+    thumbnail.BackgroundColor3 = Theme.SurfaceLight
+    thumbnail.ScaleType = Enum.ScaleType.Crop
+    thumbnail.Parent = card
+    createCorner(thumbnail, 10)
+    
+    pcall(function()
+        thumbnail.Image = "rbxthumb://type=Asset&id=" .. tonumber(item.AssetId or item.Id) .. "&w=150&h=150"
+    end)
+    
+    local favBtn = Instance.new("TextButton")
+    favBtn.Size = UDim2.new(0, scale("X", 30), 0, scale("Y", 30))
+    favBtn.Position = UDim2.new(1, -scale("X", 35), 0, scale("Y", 5))
+    favBtn.BackgroundColor3 = item.Favorite and Theme.Warning or Theme.Surface
+    favBtn.Text = item.Favorite and "★" or "☆"
+    favBtn.TextColor3 = item.Favorite and Color3.fromRGB(255, 255, 255) or Theme.TextSecondary
+    favBtn.Font = Enum.Font.GothamBold
+    favBtn.TextSize = scale("Y", 18)
+    favBtn.AutoButtonColor = false
+    favBtn.Parent = card
+    createCorner(favBtn, 8)
+    
+    favBtn.MouseButton1Click:Connect(function()
+        item.Favorite = not item.Favorite
+        favBtn.Text = item.Favorite and "★" or "☆"
+        TweenService:Create(favBtn, TweenInfo.new(0.2), {
+            BackgroundColor3 = item.Favorite and Theme.Warning or Theme.Surface,
+            TextColor3 = item.Favorite and Color3.fromRGB(255, 255, 255) or Theme.TextSecondary
+        }):Play()
+        saveEmotesToData()
+        task.wait(0.3)
+        refreshSavedTab()
+    end)
+    
+    local itemName = Instance.new("TextLabel")
+    itemName.Size = UDim2.new(1, -scale("X", 10), 0, scale("Y", 35))
+    itemName.Position = UDim2.new(0, scale("X", 5), 0, scale("Y", 110))
+    itemName.BackgroundTransparency = 1
+    itemName.Text = item.Name or "Unknown"
+    itemName.TextColor3 = Theme.Text
+    itemName.Font = Enum.Font.GothamBold
+    itemName.TextSize = scale("Y", 13)
+    itemName.TextWrapped = true
+    itemName.TextTruncate = Enum.TextTruncate.AtEnd
+    itemName.Parent = card
+    
+    local copyBtn = Instance.new("TextButton")
+    copyBtn.Size = UDim2.new(1, -scale("X", 10), 0, scale("Y", 28))
+    copyBtn.Position = UDim2.new(0, scale("X", 5), 0, scale("Y", 148))
+    copyBtn.BackgroundColor3 = Theme.SurfaceLight
+    copyBtn.Text = "📋 Copy ID"
+    copyBtn.TextColor3 = Theme.TextSecondary
+    copyBtn.Font = Enum.Font.GothamSemibold
+    copyBtn.TextSize = scale("Y", 12)
+    copyBtn.AutoButtonColor = false
+    copyBtn.Parent = card
+    createCorner(copyBtn, 8)
+    tweenHover(copyBtn, Theme.Border, Theme.SurfaceLight)
+    
+    copyBtn.MouseButton1Click:Connect(function()
+        if setclipboard then
+            setclipboard(item.AnimationId:gsub("rbxassetid://", ""))
+            copyBtn.Text = "✓ Copied!"
+            copyBtn.BackgroundColor3 = Theme.Success
+            task.wait(1)
+            copyBtn.Text = "📋 Copy ID"
+            copyBtn.BackgroundColor3 = Theme.SurfaceLight
+        end
+    end)
+    
+    local playBtn = Instance.new("TextButton")
+    playBtn.Size = UDim2.new(0.48, 0, 0, scale("Y", 32))
+    playBtn.Position = UDim2.new(0, scale("X", 5), 1, -scale("Y", 37))
+    playBtn.BackgroundColor3 = Theme.Success
+    playBtn.Text = "▶ Play"
+    playBtn.TextColor3 = Theme.Text
+    playBtn.Font = Enum.Font.GothamBold
+    playBtn.TextSize = scale("Y", 13)
+    playBtn.AutoButtonColor = false
+    playBtn.Parent = card
+    createCorner(playBtn, 8)
+    tweenHover(playBtn, Color3.fromRGB(72, 231, 173), Theme.Success)
+    
+    playBtn.MouseButton1Click:Connect(function()
+        LoadTrack(item.Id)
+    end)
+    
+    local removeBtn = Instance.new("TextButton")
+    removeBtn.Size = UDim2.new(0.48, 0, 0, scale("Y", 32))
+    removeBtn.Position = UDim2.new(0.52, 0, 1, -scale("Y", 37))
+    removeBtn.BackgroundColor3 = Theme.Danger
+    removeBtn.Text = "🗑 Remove"
+    removeBtn.TextColor3 = Theme.Text
+    removeBtn.Font = Enum.Font.GothamBold
+    removeBtn.TextSize = scale("Y", 13)
+    removeBtn.AutoButtonColor = false
+    removeBtn.Parent = card
+    createCorner(removeBtn, 8)
+    tweenHover(removeBtn, Color3.fromRGB(255, 133, 133), Theme.Danger)
+    
+    removeBtn.MouseButton1Click:Connect(function()
+        for i, saved in ipairs(savedEmotes) do
+            if saved.Id == item.Id then
+                table.remove(savedEmotes, i)
+                saveEmotesToData()
+                refreshSavedTab()
+                break
+            end
+        end
+    end)
+    
+    return card
+end
+
+--[[ CATALOG SYSTEM ]]--
+local currentPages = nil
+local currentPageNumber = 1
+local isLoading = false
+
+local function showPage(pages)
+    if isLoading then return end
+    isLoading = true
+    
+    for _, child in ipairs(catalogScroll:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
+    end
+    
+    local ok, currentList = pcall(function() return pages:GetCurrentPage() end)
+    
+    if ok and currentList and #currentList > 0 then
+        catalogEmpty.Visible = false
+        for _, item in ipairs(currentList) do
+            pcall(function()
+                createCatalogCard(item).Parent = catalogScroll
+            end)
+        end
+    else
+        catalogEmpty.Text = "No emotes found"
+        catalogEmpty.Visible = true
+    end
+    
+    isLoading = false
+end
+
+local function doNewSearch(keyword)
+    catalogEmpty.Text = "Loading..."
+    catalogEmpty.Visible = true
+    currentPageNumber = 1
+    
+    pcall(function()
+        local params = CatalogSearchParams.new()
+        params.SearchKeyword = keyword or ""
+        params.CategoryFilter = Enum.CatalogCategoryFilter.None
+        params.SalesTypeFilter = Enum.SalesTypeFilter.All
+        params.AssetTypes = {Enum.AvatarAssetType.EmoteAnimation}
+        params.IncludeOffSale = true
+        params.SortType = Enum.CatalogSortType.Relevance
+        params.Limit = 30
+        
+        currentPages = AvatarEditorService:SearchCatalog(params)
+        
+        if currentPages then
+            showPage(currentPages)
+        else
+            catalogEmpty.Text = "Failed to load catalog"
+            catalogEmpty.Visible = true
+        end
+    end)
+end
+
+refreshBtn.MouseButton1Click:Connect(function()
+    doNewSearch(searchBox.Text)
+end)
+
+searchBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        doNewSearch(searchBox.Text)
+    end
+end)
+
+--[[ SAVED TAB ]]--
+function refreshSavedTab()
+    for _, child in ipairs(savedScroll:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
+    end
+    
+    local text = (savedSearch.Text or ""):lower()
+    local results = {}
+    
+    for _, item in ipairs(savedEmotes) do
+        if text == "" or (item.Name and item.Name:lower():find(text, 1, true)) then
+            table.insert(results, item)
+        end
+    end
+    
+    table.sort(results, function(a, b)
+        if a.Favorite ~= b.Favorite then
+            return a.Favorite
+        end
+        return false
+    end)
+    
+    if #results > 0 then
+        savedEmpty.Visible = false
+        for _, item in ipairs(results) do
+            pcall(function()
+                createSavedCard(item).Parent = savedScroll
+            end)
+        end
+    else
+        savedEmpty.Visible = true
+    end
+end
+
+savedSearch:GetPropertyChangedSignal("Text"):Connect(refreshSavedTab)
+
+--[[ TAB SWITCHING ]]--
+local function switchTab(tab)
+    catalogFrame.Visible = false
+    savedFrame.Visible = false
+    settingsFrame.Visible = false
+    
+    catalogTab.BackgroundColor3 = Theme.SurfaceLight
+    savedTab.BackgroundColor3 = Theme.SurfaceLight
+    settingsTab.BackgroundColor3 = Theme.SurfaceLight
+    
+    catalogLabel.TextColor3 = Theme.TextSecondary
+    savedLabel.TextColor3 = Theme.TextSecondary
+    settingsLabel.TextColor3 = Theme.TextSecondary
+    
+    catalogIcon.TextColor3 = Theme.TextSecondary
+    savedIcon.TextColor3 = Theme.TextSecondary
+    settingsIcon.TextColor3 = Theme.TextSecondary
+    
+    if tab == "catalog" then
+        catalogFrame.Visible = true
+        catalogTab.BackgroundColor3 = Theme.Primary
+        catalogLabel.TextColor3 = Theme.Text
+        catalogIcon.TextColor3 = Theme.Text
+    elseif tab == "saved" then
+        savedFrame.Visible = true
+        savedTab.BackgroundColor3 = Theme.Primary
+        savedLabel.TextColor3 = Theme.Text
+        savedIcon.TextColor3 = Theme.Text
+        refreshSavedTab()
+    elseif tab == "settings" then
+        settingsFrame.Visible = true
+        settingsTab.BackgroundColor3 = Theme.Primary
+        settingsLabel.TextColor3 = Theme.Text
+        settingsIcon.TextColor3 = Theme.Text
+    end
+end
+
+catalogTab.MouseButton1Click:Connect(function() switchTab("catalog") end)
+savedTab.MouseButton1Click:Connect(function() switchTab("saved") end)
+settingsTab.MouseButton1Click:Connect(function() switchTab("settings") end)
+
+--[[ TOGGLE BUTTON ]]--
+local toggleGui = Instance.new("ScreenGui")
+toggleGui.Name = "ZaysEmotePackToggle"
+toggleGui.ResetOnSpawn = false
+toggleGui.Parent = CoreGui
+toggleGui.Enabled = true
+
+if syn and syn.protect_gui then
+    pcall(function() syn.protect_gui(toggleGui) end)
+end
+
+local toggleButton = Instance.new("TextButton")
+toggleButton.Size = UDim2.new(0, 60, 0, 60)
+toggleButton.Position = UDim2.new(0, 20, 0.5, -30)
+toggleButton.AnchorPoint = Vector2.new(0, 0.5)
+toggleButton.BackgroundColor3 = Theme.Primary
+toggleButton.Text = ""
+toggleButton.AutoButtonColor = false
+toggleButton.Active = true
+toggleButton.Draggable = true
+toggleButton.Parent = toggleGui
+createCorner(toggleButton, 16)
+createStroke(toggleButton, Theme.PrimaryHover, 2)
+
+local buttonIcon = Instance.new("TextLabel")
+buttonIcon.Size = UDim2.new(1, 0, 1, 0)
+buttonIcon.BackgroundTransparency = 1
+buttonIcon.Text = "✨"
+buttonIcon.TextColor3 = Theme.Text
+buttonIcon.Font = Enum.Font.GothamBold
+buttonIcon.TextSize = 32
+buttonIcon.Parent = toggleButton
+
+tweenHover(toggleButton, Color3.fromRGB(158, 119, 255), Theme.Primary)
+
+local function toggleMainGui()
+    gui.Enabled = not gui.Enabled
+    
+    if gui.Enabled then
+        mainContainer.Size = UDim2.new(0, 0, 0, 0)
+        mainContainer.Position = UDim2.new(0.5, 0, 0.5, 0)
+        
+        TweenService:Create(mainContainer, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, scale("X", 650), 0, scale("Y", 480)),
+            Position = UDim2.new(0.5, -scale("X", 325), 0.5, -scale("Y", 240))
+        }):Play()
+    end
+end
+
+toggleButton.MouseButton1Click:Connect(toggleMainGui)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Z then
+        toggleMainGui()
+    end
+end)
+
+--[[ INITIALIZATION ]]--
+switchTab("catalog")
+gui.Enabled = true
+
+print("✨ Zay's Emote Pack loaded successfully!")
+print("Press Z or click the button on the left to toggle.")
